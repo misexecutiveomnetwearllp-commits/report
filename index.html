@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Zilla+Slab:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=66">
 </head>
 <body>
 
@@ -98,6 +98,7 @@
 
     <div class="sidebar-footer">
       <button id="btn-calc-guide" class="ghost-btn" title="How every number is calculated">🧮 Calculation guide</button>
+      <button id="btn-spell-fix" class="ghost-btn" title="Merge names that are spelt in different ways">🔤 Spelling fix</button>
       <button id="btn-open-snapshot" class="ghost-btn" title="Open the top items snapshot again">📌 Top Items Snapshot</button>
       <button id="btn-save-session" class="ghost-btn" title="Download everything you've loaded &amp; mapped as one JSON file">⬇ Save session</button>
       <label class="ghost-btn" for="session-load-input" title="Reload a session JSON you saved earlier">⬆ Load session
@@ -169,6 +170,8 @@
 
       <div id="cloud-pending" class="cloud-pending" style="display:none;"></div>
       <div id="cloud-missing" class="note-banner" style="display:none;"></div>
+
+      <div id="spell-hint" class="note-banner sf-hint" style="display:none;"></div>
 
       <div id="import-queue" class="import-queue"></div>
 
@@ -591,6 +594,6 @@ setTimeout(function () {
 </script>
 <!-- connection setting (Apps Script /exec URL) -->
 <script src="config.js?v=9"></script>
-<script src="app.js?v=12" defer></script>
+<script src="app.js?v=13" defer></script>
 </body>
 </html>

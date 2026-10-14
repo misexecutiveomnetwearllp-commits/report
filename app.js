@@ -408,7 +408,8 @@ const SYNC_KEYS = [
   'sl_prefs', 'sl_theme', 'sl_behaviour', 'sl_catprefs', 'sl_colwidths',
   'sl_dash_charts', 'sl_perf_charts', 'sl_board_theme', 'sl_boards_locked',
   'sl_replen', 'sl_replen_bulk', 'sl_snapshot_config', 'sl_cat_height',
-  'sl_catalog_images'      // product photos, so they show on every device too
+  'sl_catalog_images',     // product photos, so they show on every device too
+  'sl_spellfix'            // spelling corrections (Octove -> Octave)
 ];
 
 const Sync = {
@@ -445,7 +446,7 @@ function collectSettings() {
 /** Writes a pulled set into localStorage and reloads everything from it. */
 function applySettings(obj) {
   if (!obj || typeof obj !== 'object') return false;
-  let changed = 0;
+  let changed = 0, spellChanged = false;
   Sync.suspend = true;
   SYNC_KEYS.forEach(k => {
     if (!(k in obj)) return;
@@ -454,6 +455,7 @@ function applySettings(obj) {
     if (Store.get(k) === next) return;
     Store.set(k, next);
     changed++;
+    if (k === 'sl_spellfix') spellChanged = true;
   });
   Sync.suspend = false;
   if (!changed) return false;
@@ -461,9 +463,11 @@ function applySettings(obj) {
   // read it all back in and repaint
   try {
     loadPrefs(); loadTheme(); loadBehaviour(); loadCatPrefs(); loadColWidths();
-    loadReplen(); loadSnapshotConfig(); loadBoards(); loadBoardTheme();
+    loadReplen(); loadSnapshotConfig(); loadBoards(); loadBoardTheme(); loadSpellFix();
     applyPrefsToControls();
-    renderDashboard(); renderPerformance(); renderCatalog();
+    // new spelling corrections change the data itself, so everything redraws
+    if (spellChanged) refreshAfterDataChange();
+    else { renderDashboard(); renderPerformance(); renderCatalog(); }
   } catch (e) {
     console.error('Could not apply the synced settings', e);
   }
@@ -743,7 +747,7 @@ function serializeDatasetForIdb(ds) {
     numeric: ds.numeric || null, cloud: !!ds.cloud, cloudStamp: ds.cloudStamp || null, updatedBy: ds.updatedBy || '',
     records: ds.records.map(r => {
       const o = {};
-      ds.fields.forEach(f => { o[f] = serializeDate(r[f]); });
+      ds.fields.forEach(f => { o[f] = serializeDate(rawVal(r, f)); });
       return o;
     })
   };
@@ -1206,6 +1210,8 @@ function numericFieldsOf(fields, records) {
 }
 
 function refreshAfterDataChange() {
+  // one spelling for each name before anything is counted (see SPELLING FIX)
+  applySpellFixes();
   clearLookups();
   clearAnchorCache();
   rebuildQtyIndex();
@@ -1230,6 +1236,7 @@ function refreshAfterDataChange() {
   updateRangeNotes();
   if (Drill.open) renderDrill();
   maybeAutoShowSnapshot();
+  scheduleSpellHint();
 }
 
 function removeDataset(id) {
@@ -1665,7 +1672,7 @@ function cloudUpload(ds) {
         if (off >= n) return null;
         if (App.datasets.indexOf(ds) === -1) throw codeErr('CANCELLED', 'File was removed during upload.');
         const at = off;
-        const rows = ds.records.slice(at, at + chunk).map(r => fields.map(f => cellOut(r[f])));
+        const rows = ds.records.slice(at, at + chunk).map(r => fields.map(f => cellOut(rawVal(r, f))));
         return gsCall({ action: 'dbAppend', id: ds.id, offset: at, rows }, { timeout: 180000, retries: 5 }).then(() => {
           off = at + rows.length;
           ds.cloudPct = Math.round(off / Math.max(1, n) * 100);
@@ -6228,7 +6235,7 @@ function saveSession() {
       origin: ds.origin || null, mapping: ds.mapping || null, headerIdx: ds.headerIdx || 0,
       records: ds.records.map(r => {
         const o = {};
-        ds.fields.forEach(f => { const v = r[f]; o[f] = v instanceof Date ? { __date: v.toISOString() } : v; });
+        ds.fields.forEach(f => { const v = rawVal(r, f); o[f] = v instanceof Date ? { __date: v.toISOString() } : v; });
         return o;
       })
     })),
@@ -11305,6 +11312,571 @@ function renderBoardBackgroundSettings(wrap) {
 }
 
 /* ---------------------------------------------------------------
+   16g. SPELLING FIX — one spelling for each name
+   ---------------------------------------------------------------
+   ERP exports often carry the same brand, colour or supplier typed
+   two or three ways: "Octave", "Octove", "OCTIVE". Every spelling
+   then becomes its own row and the numbers are split between them.
+
+   A correction says "this spelling means that one". Corrections are
+   applied to the text columns in memory, before every redraw, so
+   every tab, chart, total and CSV export sees a single name.
+
+   The data saved in this browser and in the Google Sheet is left
+   exactly as the ERP sent it. The corrections travel with the other
+   settings (sl_spellfix is in SYNC_KEYS), so every device - and every
+   file uploaded later with the same mistake - is corrected the same
+   way, and removing a correction brings the original spelling back.
+   --------------------------------------------------------------- */
+const SPELL_KEY = 'sl_spellfix';
+const SpellFix = { rules: [], ignore: [], maps: new Map(), touched: false,
+                   field: null, lastGroups: [], hintCount: 0 };
+const SPELL_HINT_FIELDS = ['Brand', 'Colour', 'Supplier', 'Section', 'Sub Section', 'Style', 'Article No'];
+const SPELL_FIELD_ORDER = ['Brand', 'Article No', 'Style', 'Colour', 'Section', 'Sub Section', 'Supplier',
+                           'Size', 'Item Type', 'City', 'Discount', 'Transaction Type', 'Item Code', 'HSN Code'];
+
+/** Key a correction is matched on: case and extra spaces do not matter. */
+function spellLoose(s) { return String(s == null ? '' : s).toLowerCase().replace(/\s+/g, ' ').trim(); }
+/** Key two names are compared on: letters and digits only. */
+function spellCompact(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+function loadSpellFix() {
+  SpellFix.rules = []; SpellFix.ignore = [];
+  try {
+    const raw = Store.get(SPELL_KEY);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o && Array.isArray(o.rules)) {
+        SpellFix.rules = o.rules.filter(r => r && r.field && typeof r.from === 'string' && typeof r.to === 'string');
+      }
+      if (o && Array.isArray(o.ignore)) SpellFix.ignore = o.ignore.filter(x => typeof x === 'string');
+    }
+  } catch (e) {}
+  buildSpellMaps();
+}
+
+function saveSpellFix() {
+  Store.set(SPELL_KEY, JSON.stringify({ rules: SpellFix.rules, ignore: SpellFix.ignore }));
+  buildSpellMaps();
+}
+
+function buildSpellMaps() {
+  const m = new Map();
+  SpellFix.rules.forEach(r => {
+    let fm = m.get(r.field);
+    if (!fm) { fm = new Map(); m.set(r.field, fm); }
+    fm.set(spellLoose(r.from), r.to);
+  });
+  SpellFix.maps = m;
+}
+
+/** The corrected value. Follows a chain (A -> B -> C) a few steps at most. */
+function spellFixValue(field, v) {
+  if (typeof v !== 'string') return v;
+  const fm = SpellFix.maps.get(field), all = SpellFix.maps.get('*');
+  let cur = v;
+  for (let step = 0; step < 5; step++) {
+    const k = spellLoose(cur);
+    let next = fm && fm.has(k) ? fm.get(k) : (all && all.has(k) ? all.get(k) : null);
+    if (next === null || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+/** Only text columns are corrected - never numbers, dates or numeric "Keep as" columns. */
+function spellFieldOK(ds, f) {
+  if (FIELD_KIND[f]) return false;
+  if (ds.numeric && ds.numeric.indexOf(f) !== -1) return false;
+  return true;
+}
+
+/** The value exactly as the ERP sent it, before any correction. */
+function rawVal(r, f) {
+  const s = r.__sf;
+  return s && Object.prototype.hasOwnProperty.call(s, f) ? s[f] : r[f];
+}
+
+/** Puts every correction onto the loaded rows (and takes removed ones off). */
+function applySpellFixes() {
+  const any = SpellFix.maps.size > 0;
+  if (!any && !SpellFix.touched) return;
+  const has = Object.prototype.hasOwnProperty;
+  App.datasets.forEach(ds => {
+    const fields = ds.fields.filter(f => spellFieldOK(ds, f));
+    if (!fields.length) return;
+    const memo = fields.map(() => new Map());
+    ds.records.forEach(r => {
+      const saved = r.__sf;
+      for (let i = 0; i < fields.length; i++) {
+        const f = fields[i];
+        const orig = saved && has.call(saved, f) ? saved[f] : r[f];
+        let fixed = orig;
+        if (any && typeof orig === 'string') {
+          const mm = memo[i];
+          if (mm.has(orig)) fixed = mm.get(orig);
+          else { fixed = spellFixValue(f, orig); mm.set(orig, fixed); }
+        }
+        if (fixed !== orig) {
+          let s = r.__sf;
+          if (!s) {
+            s = {};
+            try { Object.defineProperty(r, '__sf', { value: s, enumerable: false, configurable: true, writable: true }); }
+            catch (e) { continue; }
+          }
+          if (!has.call(s, f)) s[f] = orig;
+          r[f] = fixed;
+        } else if (saved && has.call(saved, f)) {
+          r[f] = orig;
+          delete saved[f];
+        }
+      }
+    });
+  });
+  if (any) SpellFix.touched = true;
+}
+
+/** Adds corrections for one column. pairs = [{from, to}]. */
+function addSpellRules(field, pairs) {
+  let n = 0;
+  pairs.forEach(p => {
+    const from = String(p.from), to = String(p.to).trim();
+    if (!to || from === to) return;
+    const kFrom = spellLoose(from), kTo = spellLoose(to);
+    // replace an older correction for the same spelling, and drop any that
+    // turned the spelling now declared correct into something else
+    SpellFix.rules = SpellFix.rules.filter(r =>
+      !(r.field === field && (spellLoose(r.from) === kFrom || (spellLoose(r.from) === kTo && r.to !== to))));
+    SpellFix.rules.push({ field, from, to });
+    n++;
+  });
+  saveSpellFix();
+  refreshAfterDataChange();
+  renderSpellFix();
+  return n;
+}
+
+/* ---- finding names that are probably the same thing ---------------- */
+
+function spellTextFields() {
+  const set = new Set();
+  App.datasets.forEach(ds => ds.fields.forEach(f => { if (spellFieldOK(ds, f)) set.add(f); }));
+  return SPELL_FIELD_ORDER.filter(f => set.has(f))
+    .concat([...set].filter(f => SPELL_FIELD_ORDER.indexOf(f) === -1).sort());
+}
+
+function spellValueCounts(field) {
+  const counts = new Map();
+  App.datasets.forEach(ds => {
+    if (ds.fields.indexOf(field) === -1) return;
+    ds.records.forEach(r => {
+      const v = r[field];
+      if (typeof v !== 'string' || !v.trim()) return;
+      counts.set(v, (counts.get(v) || 0) + 1);
+    });
+  });
+  return counts;
+}
+
+/** True when a can be turned into b with at most k letter changes
+ *  (a swapped pair of letters counts as one). */
+function spellEditWithin(a, b, k) {
+  const la = a.length, lb = b.length;
+  if (Math.abs(la - lb) > k) return false;
+  let prev2 = null, prev = new Array(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    const cur = new Array(lb + 1);
+    cur[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= lb; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && a.charCodeAt(i - 1) === b.charCodeAt(j - 2) &&
+          a.charCodeAt(i - 2) === b.charCodeAt(j - 1)) v = Math.min(v, prev2[j - 2] + 1);
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > k) return false;
+    prev2 = prev; prev = cur;
+  }
+  return prev[lb] <= k;
+}
+
+/** Groups the values of one column that look like the same name.
+ *    - same letters once case, spaces and punctuation are ignored
+ *      ("CREAM- CLASS" / "Cream Class")           -> ticked by default
+ *    - one letter different (two for long names), same digits
+ *      ("Octave" / "Octove" / "OCTIVE")          -> shown, not ticked
+ *  Names with different numbers in them (A-101 / A-102) are never grouped,
+ *  and short names must start with the same letter. */
+function spellSuggest(field) {
+  const counts = spellValueCounts(field);
+  const vals = [...counts.keys()];
+  if (vals.length > 8000) return { tooMany: vals.length, groups: [] };
+
+  // 1. spellings that only differ in capitals, spaces or punctuation
+  const comp = vals.map(spellCompact);
+  const byKey = new Map();                // compact key -> [value index]
+  comp.forEach((c, i) => {
+    if (!c) return;
+    let a = byKey.get(c);
+    if (!a) { a = []; byKey.set(c, a); }
+    a.push(i);
+  });
+
+  const ignore = new Set(SpellFix.ignore);
+  const groups = [];
+  const memberOf = idxs => idxs.map(i => ({ value: vals[i], count: counts.get(vals[i]) }))
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+  byKey.forEach((idxs, k) => {
+    if (idxs.length < 2) return;
+    const sig = field + '|=' + k;
+    if (ignore.has(sig)) return;
+    const members = memberOf(idxs);
+    members.forEach(m => { m.all = [m.value]; });
+    groups.push({ members, sig, exact: true, tick: true,
+                  total: members.reduce((t, m) => t + m.count, 0) });
+  });
+
+  // 2. spellings one letter apart (two for long names), compared per key
+  const info = [...byKey.keys()].map((k, n) => {
+    const h = new Uint8Array(36);
+    for (let i = 0; i < k.length; i++) {
+      const c = k.charCodeAt(i);
+      h[c >= 97 ? c - 87 : c - 48]++;
+    }
+    return { k, n, len: k.length, dig: k.replace(/[^0-9]/g, ''), h };
+  });
+  const parent = info.map((_, i) => i);
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+  const sorted = info.filter(x => x.len >= 4).sort((a, b) => a.len - b.len);
+  for (let i = 0; i < sorted.length; i++) {
+    const a = sorted[i];
+    for (let j = i + 1; j < sorted.length; j++) {
+      const b = sorted[j];
+      if (b.len - a.len > 2) break;
+      const k = a.len >= 9 ? 2 : 1;
+      if (b.len - a.len > k) continue;
+      if (a.dig !== b.dig) continue;
+      if (a.len < 6 && a.k.charCodeAt(0) !== b.k.charCodeAt(0)) continue;
+      let l1 = 0;
+      for (let t = 0; t < 36 && l1 <= 2 * k; t++) l1 += Math.abs(a.h[t] - b.h[t]);
+      if (l1 > 2 * k) continue;
+      if (spellEditWithin(a.k, b.k, k)) join(a.n, b.n);
+    }
+  }
+  const families = new Map();
+  info.forEach((x, n) => {
+    const r = find(n);
+    let f = families.get(r);
+    if (!f) { f = []; families.set(r, f); }
+    f.push(x.k);
+  });
+  families.forEach(keys => {
+    if (keys.length < 2) return;
+    keys.sort();
+    const sig = field + '|' + keys.join('~');
+    if (ignore.has(sig)) return;
+    // one entry per spelling; capital / space variants of it ride along
+    const members = keys.map(k => {
+      const ms = memberOf(byKey.get(k));
+      return { value: ms[0].value, all: ms.map(m => m.value),
+               count: ms.reduce((t, m) => t + m.count, 0) };
+    }).sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+    groups.push({ members, sig, exact: false, tick: false,
+                  total: members.reduce((t, m) => t + m.count, 0) });
+  });
+  groups.sort((a, b) => b.total - a.total);
+  return { groups };
+}
+
+/* ---- the sidebar button and the hint on Import Data ----------------- */
+
+function initSpellFix() {
+  loadSpellFix();
+  let btn = document.getElementById('btn-spell-fix');
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'btn-spell-fix';
+    btn.className = 'ghost-btn';
+    btn.title = 'Merge names that are spelt in different ways';
+    btn.textContent = '🔤 Spelling fix';
+    const footer = document.querySelector('.sidebar-footer');
+    if (footer) footer.insertBefore(btn, footer.children[1] || null);
+    else document.body.appendChild(btn);
+  }
+  btn.addEventListener('click', () => openSpellFix());
+  if (!document.getElementById('spell-hint')) {
+    const q = document.getElementById('import-queue');
+    if (q && q.parentNode) {
+      const d = document.createElement('div');
+      d.id = 'spell-hint';
+      d.className = 'note-banner sf-hint';
+      d.style.display = 'none';
+      q.parentNode.insertBefore(d, q);
+    }
+  }
+}
+
+/** Counts likely mistakes in the main name columns, for the sidebar badge
+ *  and the banner on Import Data. Runs a moment after the data settles. */
+function updateSpellHint() {
+  let total = 0, firstField = null, example = '';
+  if (App.datasets.length) {
+    const fields = spellTextFields();
+    SPELL_HINT_FIELDS.filter(f => fields.indexOf(f) !== -1).forEach(f => {
+      let res;
+      try { res = spellSuggest(f); } catch (e) { return; }
+      if (!res.groups.length) return;
+      total += res.groups.length;
+      if (!firstField) {
+        firstField = f;
+        const g = res.groups[0];
+        example = g.members[1].value + ' / ' + g.members[0].value;
+      }
+    });
+  }
+  SpellFix.hintCount = total;
+  const btn = document.getElementById('btn-spell-fix');
+  if (btn) btn.innerHTML = '🔤 Spelling fix' + (total ? ' <span class="sf-count">' + total + '</span>' : '');
+  const el = document.getElementById('spell-hint');
+  if (!el) return;
+  if (!total) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = '';
+  el.innerHTML = '<span>🔤 <strong>' + total + '</strong> name(s) look like the same thing spelt differently ' +
+    '(for example <strong>' + escapeHtml(example) + '</strong>).</span>' +
+    '<button class="ghost-btn small primary" id="spell-hint-open">Review spellings</button>';
+  el.querySelector('#spell-hint-open').addEventListener('click', () => openSpellFix(firstField));
+}
+const scheduleSpellHint = debounce(function () {
+  try { updateSpellHint(); } catch (e) { console.error('Nettwear IMS: spelling check failed', e); }
+}, 1500);
+
+/* ---- the Spelling fix window --------------------------------------- */
+
+function openSpellFix(field) {
+  let ov = document.getElementById('spell-overlay');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'spell-overlay';
+    ov.className = 'drill-overlay';
+    ov.style.display = 'none';
+    ov.innerHTML = '<div class="drill-panel sf-panel">' +
+      '<div class="drill-head"><div><h2>Spelling fix</h2>' +
+      '<div class="drill-subtitle">One spelling for each name — wrong spellings are merged into the right one in every tab, chart and export</div></div>' +
+      '<button class="drill-close" id="sf-close" title="Close (Esc)">&times;</button></div>' +
+      '<div id="sf-body"></div></div>';
+    document.body.appendChild(ov);
+    ov.addEventListener('click', e => { if (e.target === ov && modalIsTop('spell-overlay')) closeSpellFix(); });
+    ov.querySelector('#sf-close').addEventListener('click', closeSpellFix);
+  }
+  const fields = spellTextFields();
+  if (field && fields.indexOf(field) !== -1) SpellFix.field = field;
+  if (!SpellFix.field || fields.indexOf(SpellFix.field) === -1) {
+    SpellFix.field = fields.indexOf('Brand') !== -1 ? 'Brand' : (fields[0] || null);
+  }
+  ov.style.display = 'flex';
+  modalOpen('spell-overlay', closeSpellFix);
+  renderSpellFix();
+}
+
+function closeSpellFix() {
+  const ov = document.getElementById('spell-overlay');
+  if (ov) ov.style.display = 'none';
+  modalClose('spell-overlay');
+}
+
+function spellGroupHtml(g, gi) {
+  const name = 'sf-g-' + gi;
+  return '<div class="sf-group' + (g.tick ? '' : ' off') + '" data-gi="' + gi + '">' +
+    '<label class="sf-tick"><input type="checkbox" class="sf-use"' + (g.tick ? ' checked' : '') + '> Fix</label>' +
+    '<div class="sf-vars">' + g.members.map((m, j) =>
+      '<label class="sf-var' + (j === 0 ? ' pick' : '') + '">' +
+        '<input type="radio" name="' + name + '" value="' + j + '"' + (j === 0 ? ' checked' : '') + '>' +
+        '<span>' + escapeHtml(m.value) + '</span><em>' + fmtNum(m.count) + (m.count === 1 ? ' row' : ' rows') +
+        ((m.all && m.all.length > 1) ? ' \u00b7 ' + m.all.length + ' ways' : '') + '</em></label>').join('') +
+    '</div>' +
+    '<div class="sf-side"><span class="sf-kind">' + (g.exact ? 'case / spacing only' : 'spelling differs') + '</span>' +
+      '<button class="ghost-btn small sf-ignore" title="These are different names — stop suggesting them">Not a mistake</button></div>' +
+    '<div class="sf-to"><span>Correct spelling</span>' +
+      '<input type="text" class="text-input sf-target" value="' + escapeHtml(g.members[0].value) + '"></div>' +
+  '</div>';
+}
+
+function spellAddHtml(fields) {
+  return '<div class="sf-section"><h3>Add a correction yourself</h3><div class="sf-add">' +
+    '<select id="sf-add-field" class="select">' +
+      fields.map(x => '<option value="' + escapeHtml(x) + '"' + (x === SpellFix.field ? ' selected' : '') + '>' + escapeHtml(x) + '</option>').join('') +
+      '<option value="*">All text columns</option>' +
+    '</select>' +
+    '<input type="text" id="sf-add-from" class="text-input" placeholder="Wrong spelling, e.g. Octove">' +
+    '<span class="sf-arrow">→</span>' +
+    '<input type="text" id="sf-add-to" class="text-input" placeholder="Correct spelling, e.g. Octave">' +
+    '<button class="ghost-btn small primary" id="sf-add-go">Add</button>' +
+  '</div></div>';
+}
+
+function spellRulesHtml() {
+  const rules = SpellFix.rules;
+  const ignoreBtn = SpellFix.ignore.length
+    ? '<button class="ghost-btn small" id="sf-clear-ignore">Suggest the "Not a mistake" groups again (' + SpellFix.ignore.length + ')</button>'
+    : '';
+  const rows = rules.map((r, i) => ({ r, i })).reverse().map(({ r, i }) =>
+    '<div class="sf-rule"><span class="sf-field">' + escapeHtml(r.field === '*' ? 'All columns' : r.field) + '</span>' +
+    '<span class="sf-from">' + escapeHtml(r.from) + '</span><span class="sf-arrow">→</span>' +
+    '<span class="sf-dest">' + escapeHtml(r.to) + '</span>' +
+    '<button class="ghost-btn small sf-del" data-i="' + i + '" title="Remove this correction — the original spelling comes back">✕</button></div>').join('');
+  return '<div class="sf-section"><h3>Saved corrections <span class="drill-count">' + rules.length + '</span></h3>' +
+    (rules.length ? '<div class="sf-rules">' + rows + '</div>' : '<div class="sf-empty">No corrections yet.</div>') +
+    ((rules.length || ignoreBtn)
+      ? '<div class="modal-actions">' +
+          (rules.length ? '<button class="ghost-btn small" id="sf-clear-all">Remove all corrections</button>' : '') +
+          ignoreBtn + '</div>'
+      : '') +
+  '</div>';
+}
+
+function renderSpellFix() {
+  const body = document.getElementById('sf-body');
+  const ov = document.getElementById('spell-overlay');
+  if (!body || !ov || ov.style.display === 'none') return;
+  const fields = spellTextFields();
+  const viewOnly = cloudActive() && !Cloud.canWrite;
+  const help = '<p class="sf-help">Your data in the Google Sheet stays exactly as the ERP sent it. ' +
+    'These corrections are applied on top — on every device, and to every file you upload later. ' +
+    'Remove a correction and the original spelling comes back.' +
+    (viewOnly ? ' <strong>View-only access: corrections you add stay in this browser.</strong>' : '') + '</p>';
+
+  if (!App.datasets.length || !fields.length) {
+    body.innerHTML = '<div class="sf-empty">Load your reports first — then the names in them can be checked here.</div>' +
+      help + spellRulesHtml();
+    wireSpellRules(body);
+    return;
+  }
+
+  const f = SpellFix.field;
+  const res = spellSuggest(f);
+  const shown = res.groups.slice(0, 200);
+  SpellFix.lastGroups = shown;
+
+  let list;
+  if (res.tooMany) {
+    list = '<div class="note-banner">' + escapeHtml(f) + ' has ' + fmtNum(res.tooMany) +
+      ' different values — too many to compare. Pick another column, or add a correction yourself below.</div>';
+  } else if (!shown.length) {
+    list = '<div class="sf-empty">No spelling differences found in <strong>' + escapeHtml(f) + '</strong>.</div>';
+  } else {
+    list = shown.map(spellGroupHtml).join('') +
+      (res.groups.length > shown.length ? '<div class="sf-empty">Showing the 200 largest groups — fix these and the rest will appear.</div>' : '');
+  }
+
+  body.innerHTML =
+    '<div class="sf-bar">' +
+      '<label class="toolbar-label" for="sf-field">Column</label>' +
+      '<select id="sf-field" class="select">' + fields.map(x =>
+        '<option value="' + escapeHtml(x) + '"' + (x === f ? ' selected' : '') + '>' + escapeHtml(x) + '</option>').join('') + '</select>' +
+      '<span class="drill-count">' + (shown.length ? res.groups.length + ' possible mistake(s)' : '') + '</span>' +
+      '<span class="spacer"></span>' +
+      (shown.length
+        ? '<button class="ghost-btn small" id="sf-tick-all">Tick all</button>' +
+          '<button class="ghost-btn small" id="sf-tick-none">Untick all</button>' +
+          '<button class="ghost-btn small primary" id="sf-apply">Fix ticked</button>'
+        : '') +
+    '</div>' +
+    '<p class="sf-help">Pick the correct spelling in each group (the one with the most rows is chosen for you, ' +
+      'or type it in the box), tick <strong>Fix</strong>, then press <strong>Fix ticked</strong>. ' +
+      'Groups where only capitals or spaces differ are ticked already; check the others before ticking.</p>' +
+    '<div class="sf-list">' + list + '</div>' +
+    spellAddHtml(fields) + spellRulesHtml() + help;
+
+  const fieldSel = body.querySelector('#sf-field');
+  if (fieldSel) fieldSel.addEventListener('change', e => { SpellFix.field = e.target.value; renderSpellFix(); });
+
+  body.querySelectorAll('.sf-group').forEach(el => {
+    const g = shown[+el.dataset.gi];
+    const target = el.querySelector('.sf-target');
+    el.querySelectorAll('input[type="radio"]').forEach(rb => rb.addEventListener('change', () => {
+      el.querySelectorAll('.sf-var').forEach(v => v.classList.remove('pick'));
+      rb.closest('.sf-var').classList.add('pick');
+      target.value = g.members[+rb.value].value;
+    }));
+    el.querySelector('.sf-use').addEventListener('change', e => el.classList.toggle('off', !e.target.checked));
+    el.querySelector('.sf-ignore').addEventListener('click', () => {
+      if (SpellFix.ignore.indexOf(g.sig) === -1) SpellFix.ignore.push(g.sig);
+      saveSpellFix();
+      renderSpellFix();
+      scheduleSpellHint();
+    });
+  });
+
+  const tickAll = v => body.querySelectorAll('.sf-group').forEach(el => {
+    el.querySelector('.sf-use').checked = v;
+    el.classList.toggle('off', !v);
+  });
+  const ta = body.querySelector('#sf-tick-all');
+  if (ta) ta.addEventListener('click', () => tickAll(true));
+  const tn = body.querySelector('#sf-tick-none');
+  if (tn) tn.addEventListener('click', () => tickAll(false));
+
+  const ap = body.querySelector('#sf-apply');
+  if (ap) ap.addEventListener('click', () => {
+    const pairs = [];
+    let groupsFixed = 0;
+    body.querySelectorAll('.sf-group').forEach(el => {
+      if (!el.querySelector('.sf-use').checked) return;
+      const g = shown[+el.dataset.gi];
+      const to = el.querySelector('.sf-target').value.trim();
+      if (!g || !to) return;
+      g.members.forEach(m => (m.all || [m.value]).forEach(v => { if (v !== to) pairs.push({ from: v, to }); }));
+      groupsFixed++;
+    });
+    if (!groupsFixed) { toast('Tick at least one group first.'); return; }
+    addSpellRules(f, pairs);
+    toast(groupsFixed + ' name(s) corrected — ' + pairs.length + ' wrong spelling(s) merged into the right one.');
+  });
+
+  const addGo = body.querySelector('#sf-add-go');
+  if (addGo) addGo.addEventListener('click', () => {
+    const fld = body.querySelector('#sf-add-field').value;
+    const from = body.querySelector('#sf-add-from').value.trim();
+    const to = body.querySelector('#sf-add-to').value.trim();
+    if (!from || !to) { toast('Type both the wrong and the correct spelling.'); return; }
+    if (from === to) { toast('Both spellings are the same.'); return; }
+    addSpellRules(fld, [{ from, to }]);
+    toast('"' + from + '" will now show as "' + to + '".');
+  });
+
+  wireSpellRules(body);
+}
+
+function wireSpellRules(body) {
+  body.querySelectorAll('.sf-del').forEach(b => b.addEventListener('click', () => {
+    SpellFix.rules.splice(+b.dataset.i, 1);
+    saveSpellFix();
+    refreshAfterDataChange();
+    renderSpellFix();
+  }));
+  const ca = body.querySelector('#sf-clear-all');
+  if (ca) ca.addEventListener('click', () => {
+    if (!confirm('Remove all ' + SpellFix.rules.length + ' spelling corrections?\n\nThe original spellings from the ERP will show again.')) return;
+    SpellFix.rules = [];
+    saveSpellFix();
+    refreshAfterDataChange();
+    renderSpellFix();
+    toast('All spelling corrections removed.');
+  });
+  const ci = body.querySelector('#sf-clear-ignore');
+  if (ci) ci.addEventListener('click', () => {
+    SpellFix.ignore = [];
+    saveSpellFix();
+    renderSpellFix();
+    scheduleSpellHint();
+  });
+}
+
+/* ---------------------------------------------------------------
    17. CALCULATION GUIDE — har number kaise banta hai
    ---------------------------------------------------------------
    Opened from the sidebar. Written for the people who read the
@@ -11332,7 +11904,9 @@ function calcGuideHtml() {
     row('Latest year', '1 Jan → anchor', ''),
     row('D (days)', f('To − From + 1'), 'For "All data": first to last sale date in the window. 30 if there are no dates.'),
     row('Stock / Closing', '<em>Not</em> filtered by the window', 'Always the balance the stock file reports.'),
-    row('Skipped rows', '"Total", "Grand Total", "Printed on…" rows', 'Removed on import, otherwise every figure would double.')
+    row('Skipped rows', '"Total", "Grand Total", "Printed on…" rows', 'Removed on import, otherwise every figure would double.'),
+    row('Spelling fix', 'Corrections from 🔤 Spelling fix (e.g. Octove → Octave) are applied to text columns before anything is counted',
+        'The saved data is not changed; the corrections are applied every time, on every device.')
   ]) +
 
   '<h3>2. Quantities: Sold, Cancel, Net Sold, Purchased, Stock</h3>' +
@@ -11675,7 +12249,7 @@ function exportTop10CSV() {
 /* ---------------------------------------------------------------
    11. INIT
    --------------------------------------------------------------- */
-const BUILD_VERSION = 'v65';
+const BUILD_VERSION = 'v66';
 
 /** Ek init fail ho to baaki sab band na ho jaye — har step alag-alag chalta hai.
  *  Pehle ye sab ek hi try-block mein the, to koi ek element missing hone par
@@ -11711,6 +12285,7 @@ document.addEventListener('DOMContentLoaded', function () {
   // storage on every edit and then never read again, so they vanished the
   // moment the window was closed.
   safeInit('replen', loadReplen);
+  safeInit('spell-fix', initSpellFix);
   safeInit('catalog', initCatalog);
   safeInit('boards', initBoards);
   safeInit('board-theme', loadBoardTheme);
