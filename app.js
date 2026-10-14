@@ -7578,7 +7578,7 @@ function replenLegendHtml() {
   return '<div class="stock-legend"><span class="sl-title">Stock %</span>' +
     bands.map(b => '<span class="sl-item"><span class="sl-sw" style="background:' + b[1] + '"></span>' +
       b[0] + ' \u00b7 ' + b[2] + '</span>').join('') +
-    '<span class="sl-note">ML = ADC \u00d7 LT \u00d7 SF, at least MOQ per item in the row \u00b7 ' +
+    '<span class="sl-note">ML = ADC \u00d7 LT \u00d7 SF \u00b7 ' +
     'Stock % = (Closing + MIT) \u00f7 ML \u00b7 the Status column uses these exact bands</span></div>';
 }
 
@@ -7668,13 +7668,13 @@ function renderCatalog() {
     (catColOn('closing') ? '<th class="num" data-sc="cbs">Closing' + catSortArrow('cbs') + '</th>' : '') +
     (catColOn('standard') ? '<th class="num" title="' +
       escapeHtml('Units sold ' + standardRangeLabel() + ' \u2014 ' +
-        standardRange().months + ' whole month(s)') + '" data-sc="standard">Standing Stock Ideal' +
+        standardRange().months + ' whole month(s)') + '" data-sc="standard">Ideal Standing Stock' +
       catSortArrow('standard') + '</th>' : '') +
     (catColOn('adc') ? '<th class="num" title="Average Daily Consumption" data-sc="adc">ADC' + catSortArrow('adc') + '</th>' : '') +
     (catColOn('lt') ? '<th class="num" title="Lead Time in days" data-sc="lt">LT' + catSortArrow('lt') + '</th>' : '') +
     (catColOn('sf') ? '<th class="num" title="Safety Factor" data-sc="sf">SF' + catSortArrow('sf') + '</th>' : '') +
     (catColOn('moq') ? '<th class="num" title="Minimum Order Quantity" data-sc="moq">MOQ' + catSortArrow('moq') + '</th>' : '') +
-    (catColOn('ml') ? '<th class="num" title="Max Level = ADC x LT x SF, and never less than MOQ for each item under the row" data-sc="ml">ML' + catSortArrow('ml') + '</th>' : '') +
+    (catColOn('ml') ? '<th class="num" title="Max Level = ADC x LT x SF" data-sc="ml">ML' + catSortArrow('ml') + '</th>' : '') +
     (catColOn('mit') ? '<th class="num" title="Material In Transit" data-sc="mit">MIT' + catSortArrow('mit') + '</th>' : '') +
     (catColOn('stockpct') ? '<th class="num" title="' + escapeHtml(pctTitle()) + '" data-sc="pct">' +
       pctLabel() + catSortArrow('pct') + '</th>' : '') +
@@ -7801,16 +7801,11 @@ function refreshReplenRow(tr) {
     return td;
   };
 
-  set('.cat-ml', fmtNum(r.ml, 0),
-      r.units > 1
-        ? fmtNum(r.units) + ' items under this row \u00d7 MOQ ' + r.moq + ' = ' + fmtNum(r.units * r.moq, 0) +
-          '; demand (ADC \u00d7 LT \u00d7 SF) would give ' + fmtNum(r.rawMl, 0) + ' \u2014 the larger wins'
-        : 'ADC ' + fmtNum(r.adc, 2) + ' \u00d7 LT ' + r.lt + ' \u00d7 SF ' + r.sf + ', at least MOQ ' + r.moq);
+  set('.cat-ml', fmtNum(r.ml, 0), 'ADC ' + fmtNum(r.adc, 2) + ' \u00d7 LT ' + r.lt + ' \u00d7 SF ' + r.sf + ' = ' + fmtNum(r.ml, 0));
 
   const pctTd = set('.stock-pct', r.pct > 999 ? '999%+' : fmtNum(r.pct, 0) + '%',
       'Closing ' + fmtNum(r.onHand - r.mit) + (r.mit ? ' + in transit ' + fmtNum(r.mit) : '') +
-      ' vs max level ' + fmtNum(r.ml, 0) +
-      (r.units > 1 ? ' (' + fmtNum(r.units) + ' items under this row)' : ''));
+      ' vs max level ' + fmtNum(r.ml, 0));
   if (pctTd) pctTd.className = 'num stock-pct ' + stockPctClass(r.pct);
 
   const reTd = set('.cat-reorder', r.reorder > 0 ? fmtNum(r.reorder) : '\u2014');
@@ -8014,9 +8009,9 @@ function catalogStripParts(n, days) {
 }
 
 /* ---------------------------------------------------------------
-   Standing Stock Ideal, and the two readings of Stock %
+   Ideal Standing Stock, and the two readings of Stock %
    ---------------------------------------------------------------
-   Standing Stock Ideal is what a row has sold over the last few months -
+   Ideal Standing Stock is what a row has sold over the last few months -
    two by default. It is a plain "this is what normally goes out"
    figure, taken from the same per-day sales the colour strip uses.
 
@@ -8026,14 +8021,14 @@ function catalogStripParts(n, days) {
      Stock %   (Closing + MIT) / Max Level
                how full the shelf is against the target.
 
-     Stock1 %  (Closing + MIT) / Standing Stock Ideal
+     Stock1 %  (Closing + MIT) / Ideal Standing Stock
                how full the shelf is against what normally sells.
 
    Whichever you pick drives the cell colour AND the Status column,
    so the word on the row always matches the number next to it.
    --------------------------------------------------------------- */
 
-/** The window "Standing Stock Ideal" covers: whole calendar months, ending with the
+/** The window "Ideal Standing Stock" covers: whole calendar months, ending with the
  *  last month that has actually finished.
  *
  *  Not a rolling 30 days a month. Asked for "the last 2 months" on the 6th of
@@ -8084,7 +8079,7 @@ function pctMode() { return CatPrefs.pctMode === 'stock1' ? 'stock1' : 'stock'; 
 function pctLabel() { return pctMode() === 'stock1' ? 'Stock1 %' : 'Stock %'; }
 function pctTitle() {
   return pctMode() === 'stock1'
-    ? '(Closing + MIT) as a share of Standing Stock Ideal \u2014 how full the shelf is against what normally sells'
+    ? '(Closing + MIT) as a share of Ideal Standing Stock \u2014 how full the shelf is against what normally sells'
     : '(Closing + MIT) as a share of Max Level \u2014 how full the shelf is against the target';
 }
 
@@ -8284,7 +8279,7 @@ function onCatalogImagePicked(e) {
 function exportCatalogCSV() {
   if (!Catalog.lastRows || !Catalog.lastRows.length) { toast('Nothing to export yet.'); return; }
   const headers = ['Path', 'Level', 'Section', 'Sub Section', 'Brand', 'Supplier',
-                   'Gross Sold', 'Cancel', 'Net Sold', 'Purchased', 'Opening', 'Closing', 'Standing Stock Ideal',
+                   'Gross Sold', 'Cancel', 'Net Sold', 'Purchased', 'Opening', 'Closing', 'Ideal Standing Stock',
                    'ADC', 'LT', 'SF', 'MOQ', 'ML', 'MIT', 'Stock %', 'Reorder', 'Status'];
   const out = [];
   const days = catalogDays();
@@ -8316,7 +8311,7 @@ const CATALOG_LEVEL_DIMS = ['Article No', 'Item Code', 'Brand', 'Colour', 'Size'
 const CAT_COLUMNS = [
   ['category', 'Category'], ['colours', 'Colours'], ['gross', 'Sold (gross)'], ['cancel', 'Cancel'],
   ['sold', 'Sold / Net Sold'], ['purchased', 'Purchased'],
-  ['opening', 'Opening'], ['closing', 'Closing'], ['standard', 'Standing Stock Ideal'],
+  ['opening', 'Opening'], ['closing', 'Closing'], ['standard', 'Ideal Standing Stock'],
   ['adc', 'ADC'], ['lt', 'LT'], ['sf', 'SF'], ['moq', 'MOQ'],
   ['ml', 'ML'], ['mit', 'MIT'], ['stockpct', 'Stock %'], ['reorder', 'Reorder'],
   ['cover', 'Cover'], ['sellthru', 'Sell-thru'], ['lastsold', 'Last sold'],
@@ -8410,9 +8405,11 @@ function replenFor(key, sold, days, cbs, dist) {
   const moq = (o.moq !== undefined && o.moq !== null) ? o.moq : (CatPrefs.defaultMOQ || 12);
   const mit = (o.mit !== undefined && o.mit !== null) ? o.mit : 0;
 
+  // ML (Max Level) = ADC x LT x SF, exactly the numbers shown on the row.
+  // (v65: no per-item MOQ floor any more - MOQ only rounds the Reorder qty.)
   const rawMl = adc * lt * sf;
-  const lvl = maxLevelFor(dist, adc, lt, sf, moq, days, sold);
-  const ml = lvl.ml, units = lvl.units;
+  const ml = rawMl;
+  const units = 1;
   // Stock % = Closing stock / Max Level.
   // CBS from the ERP already equals OBS + purchased - sold, so it IS the stock
   // on hand. The old "CBS + purchased - sold" column counted the same movements
@@ -8476,11 +8473,7 @@ function replenCells(n, r) {
          (catColOn('sf') ? '<td class="num cat-edit">' + inp('sf', r.sf, '0.1') + '</td>' : '') +
          (catColOn('moq') ? '<td class="num cat-edit">' + inp('moq', r.moq, '1') + '</td>' : '') +
          (catColOn('ml') ? '<td class="num cat-ml" title="' + escapeHtml(
-             r.units > 1
-               ? fmtNum(r.units) + ' items under this row \u00d7 MOQ ' + r.moq + ' = ' + fmtNum(r.units * r.moq, 0) +
-                 '; demand (ADC \u00d7 LT \u00d7 SF) would give ' + fmtNum(r.rawMl, 0) + ' \u2014 the larger wins'
-               : 'ADC ' + fmtNum(r.adc, 2) + ' \u00d7 LT ' + r.lt + ' \u00d7 SF ' + r.sf +
-                 ', at least MOQ ' + r.moq) + '">' + fmtNum(r.ml, 0) + '</td>' : '') +
+             'ADC ' + fmtNum(r.adc, 2) + ' \u00d7 LT ' + r.lt + ' \u00d7 SF ' + r.sf + ' = ' + fmtNum(r.ml, 0)) + '">' + fmtNum(r.ml, 0) + '</td>' : '') +
          (catColOn('mit') ? '<td class="num cat-edit">' + inp('mit', r.mit, '1') + '</td>' : '') +
          (catColOn('stockpct') ? (function () {
            const p = activePct(n, r);
@@ -8491,8 +8484,7 @@ function replenCells(n, r) {
                ' against ' + fmtNum(std) + ' sold ' + standardRangeLabel()
              : 'Closing ' + fmtNum(r.onHand - r.mit) +
                (r.mit ? ' + in transit ' + fmtNum(r.mit) : '') +
-               ' vs max level ' + fmtNum(r.ml, 0) +
-               (r.units > 1 ? ' (' + fmtNum(r.units) + ' items under this row)' : '');
+               ' vs max level ' + fmtNum(r.ml, 0);
            return '<td class="num stock-pct ' + (p === null ? '' : stockPctClass(p)) +
              '" title="' + escapeHtml(why) + '">' +
              (p === null ? '\u2014' : p > 999 ? '999%+' : fmtNum(p, 0) + '%') + '</td>';
@@ -8714,10 +8706,8 @@ function renderCatalogSettings(wrap) {
 
     '<h3 class="snap-set-title">Stock %</h3>' +
     '<p class="drill-subtitle">Stock % is Closing stock \u00f7 Max Level. ' +
-      'Max Level is ADC \u00d7 LT \u00d7 SF, but never less than MOQ for <em>every</em> item under the row \u2014 ' +
-      'a summary row like \u201cT-SHIRT\u201d covers hundreds of article/colour/size combinations, ' +
-      'and each one needs its own minimum on the shelf. Before v39 those rows were floored at a single MOQ, ' +
-      'which made every one of them read 999%+. ' +
+      'Max Level is simply ADC \u00d7 LT \u00d7 SF, using the values shown on that row. ' +
+      'MOQ is only used to round the Reorder quantity up. ' +
       'The old \u201cAvailable\u201d column (CBS + purchased \u2212 sold) was removed in v38: ' +
       'CBS from your ERP already equals OBS + purchased \u2212 sold, so that column counted ' +
       'the same movements twice. Anything you type in the \u201cIn transit\u201d column is added on top.</p>' +
@@ -8802,10 +8792,10 @@ function renderCatalogSettings(wrap) {
       'column to the last. Pick where it should stop instead. A column that is switched off ' +
       'is skipped, and the bar falls back to the full width.</p>' +
 
-    '<h3 class="snap-set-title">Standing Stock Ideal</h3>' +
+    '<h3 class="snap-set-title">Ideal Standing Stock</h3>' +
     row('Standard',
       '<label class="toolbar-checkbox"><input type="checkbox" id="cs-standard"' +
-        (catColOn('standard') ? ' checked' : '') + '> Show the Standing Stock Ideal column</label>' +
+        (catColOn('standard') ? ' checked' : '') + '> Show the Ideal Standing Stock column</label>' +
       '<label class="toolbar-label">Months of sales</label>' +
       '<input type="number" id="cs-stdmonths" class="text-input narrow" min="1" max="24" value="' +
         (CatPrefs.stdMonths === undefined ? 2 : CatPrefs.stdMonths) + '">' +
@@ -8816,7 +8806,7 @@ function renderCatalogSettings(wrap) {
     row('Reading',
       '<select id="cs-pctmode" class="select">' +
         '<option value="stock"' + (pctMode() === 'stock' ? ' selected' : '') + '>Stock % \u2014 (Closing + MIT) \u00f7 Max Level</option>' +
-        '<option value="stock1"' + (pctMode() === 'stock1' ? ' selected' : '') + '>Stock1 % \u2014 (Closing + MIT) \u00f7 Standing Stock Ideal</option>' +
+        '<option value="stock1"' + (pctMode() === 'stock1' ? ' selected' : '') + '>Stock1 % \u2014 (Closing + MIT) \u00f7 Ideal Standing Stock</option>' +
       '</select>') +
     '<p class="drill-subtitle">One column, two ways of reading it. <strong>Stock %</strong> asks how ' +
       'full the shelf is against the target. <strong>Stock1 %</strong> asks whether the target itself ' +
@@ -11379,12 +11369,12 @@ function calcGuideHtml() {
     row('Levels', (CatPrefs.levels || ['Article No', 'Colour', 'Size']).join(' → '), 'Change in Settings › 02 Catalog'),
     row('ADC', f('Net Sold ÷ D'), 'Average Daily Consumption. Type in the box to override it.'),
     row('LT / SF / MOQ', 'Defaults: LT <strong>' + lt + '</strong> days, SF <strong>' + sf + '</strong>, MOQ <strong>' + moq + '</strong>', 'Lead time, safety factor, minimum order quantity; each row can be changed'),
-    row('ML (Max Level)', f('Σ for each SKU of max( SKU ADC × LT × SF , MOQ )'),
-        'SKU = Article + Colour + Size. A single-SKU row is simply ' + f('max(ADC × LT × SF, MOQ)') + '. A design row adds up all its SKUs.'),
+    row('ML (Max Level)', f('ADC × LT × SF'),
+        'Uses the ADC, LT and SF shown on the same row. MOQ only rounds the Reorder quantity.'),
     row('MIT', 'Material in transit, typed in by you', 'Default 0'),
     row('Stock %', f('(Closing + MIT) ÷ ML × 100'), 'Capped at 999%+'),
-    row('Stock1 % (optional)', f('(Closing + MIT) ÷ Standing Stock Ideal × 100'), 'When "Stock1 %" is chosen in Settings'),
-    row('Standing Stock Ideal', 'Net Sold over the last <strong>' + std + '</strong> complete calendar months', 'The current, unfinished month is not counted'),
+    row('Stock1 % (optional)', f('(Closing + MIT) ÷ Ideal Standing Stock × 100'), 'When "Stock1 %" is chosen in Settings'),
+    row('Ideal Standing Stock', 'Net Sold over the last <strong>' + std + '</strong> complete calendar months', 'The current, unfinished month is not counted'),
     row('Reorder', f('ML − (Closing + MIT)') + ', rounded up to a multiple of MOQ', '— when nothing is needed'),
     row('Cover', f('Closing ÷ ADC') + ' (days)', ''),
     row('Sell-thru', f('Net Sold ÷ (Opening + Purchased) × 100'), 'Without opening / purchases: ' + f('Net Sold ÷ (Net Sold + Closing)') + '; with neither: —'),
@@ -11435,7 +11425,7 @@ function calcGuideHtml() {
       '<li>ADC = 110 ÷ 30 = <strong>3.67</strong> pcs per day</li>' +
       '<li>Sell-through = 110 ÷ (110 + 90) = <strong>55%</strong></li>' +
       '<li>Days cover = 90 ÷ 3.67 = <strong>24.5 days</strong></li>' +
-      '<li>ML = max(3.67 × 30 × 1.5, 12) = <strong>165</strong></li>' +
+      '<li>ML = 3.67 × 30 × 1.5 = <strong>165</strong></li>' +
       '<li>Stock % = 90 ÷ 165 = <strong>54.5%</strong> → <strong>Medium stock</strong> (' + b.low + '–' + b.mid + '%)</li>' +
       '<li>Reorder = 165 − 90 = 75 → rounded up to a multiple of 12 = <strong>84</strong></li>' +
     '</ul>' +
@@ -11685,7 +11675,7 @@ function exportTop10CSV() {
 /* ---------------------------------------------------------------
    11. INIT
    --------------------------------------------------------------- */
-const BUILD_VERSION = 'v64';
+const BUILD_VERSION = 'v65';
 
 /** Ek init fail ho to baaki sab band na ho jaye — har step alag-alag chalta hai.
  *  Pehle ye sab ek hi try-block mein the, to koi ek element missing hone par
