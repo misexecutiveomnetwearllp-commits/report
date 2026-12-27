@@ -3279,8 +3279,8 @@ function ensurePeriodCustomInputs() {
   document.querySelectorAll('.period-select').forEach(sel => {
     // Naye options (This week / Last week / Last 7 days / Last month) purane
     // index.html mein na hon to yahan sahi jagah jod dete hain.
-    [['thisweek', 'This week', 'all'], ['lastweek', 'Last week', 'thisweek'],
-     ['7', 'Last 7 days', 'lastweek'], ['lastmonth', 'Last month', 'thismonth']].forEach(([v, l, after]) => {
+[['thisweek', 'This week', 'all'], ['lastweek', 'Last week', 'thisweek'],
+ ['7', 'Last 7 days', 'lastweek'], ['60', 'Last 60 days', '30'], ['lastmonth', 'Last month', 'thismonth']].forEach(([v, l, after]) => {
       if ([...sel.options].some(o => o.value === v)) return;
       const opt = document.createElement('option');
       opt.value = v; opt.textContent = l;
@@ -7039,7 +7039,7 @@ function renderSettingsBody() {
 /* ---- Per-tab preferences (Settings panel, sections 01-06) ---- */
 const PERIOD_CHOICES = [
   ['all', 'All data'], ['thisweek', 'This week'], ['lastweek', 'Last week'],
-  ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'],
+  ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['60', 'Last 60 days'], ['90', 'Last 90 days'],
   ['180', 'Last 180 days'], ['365', 'Last 365 days'],
   ['thismonth', 'Latest month'], ['lastmonth', 'Last month'], ['thisyear', 'Latest year']
 ];
