@@ -3259,10 +3259,10 @@ function captureMeta(slotObj, rec) {
 function periodSelectHtml(id) {
   const p = App.period.mode;
   const opts = [['all', 'All data'], ['thisweek', 'This week'], ['lastweek', 'Last week'],
-                ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'],
-                ['180', 'Last 180 days'], ['365', 'Last 365 days'],
-                ['thismonth', 'Latest month'], ['lastmonth', 'Last month'], ['thisyear', 'Latest year'],
-                ['custom', 'Custom range…']];
+              ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['60', 'Last 60 days'], ['90', 'Last 90 days'],
+              ['180', 'Last 180 days'], ['365', 'Last 365 days'],
+              ['thismonth', 'Latest month'], ['lastmonth', 'Last month'], ['thisyear', 'Latest year'],
+              ['custom', 'Custom range…']];
   const isCustom = p === 'custom';
   return '<select id="' + id + '" class="select period-select">' +
     opts.map(([v, l]) => '<option value="' + v + '"' + (p === v ? ' selected' : '') + '>' + l + '</option>').join('') +
